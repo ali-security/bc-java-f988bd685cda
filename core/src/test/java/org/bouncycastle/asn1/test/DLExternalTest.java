@@ -3,14 +3,17 @@ package org.bouncycastle.asn1.test;
 import java.io.IOException;
 
 import org.bouncycastle.asn1.ASN1BitString;
+import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Encoding;
+import org.bouncycastle.asn1.ASN1External;
 import org.bouncycastle.asn1.ASN1IA5String;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Primitive;
+import org.bouncycastle.asn1.ASN1Set;
 import org.bouncycastle.asn1.ASN1TaggedObject;
 import org.bouncycastle.asn1.ASN1UTF8String;
 import org.bouncycastle.asn1.BERTags;
@@ -123,6 +126,100 @@ public class DLExternalTest
         implTestReadEncoded(0);
         implTestReadEncoded(1);
         implTestReadEncoded(2);
+    }
+
+    /**
+     * An element that counts how often it is asked for its ASN.1 form, and gives up once that
+     * passes the given budget, so that runaway encoding work fails the test quickly.
+     */
+    private static class CountingContent
+        implements ASN1Encodable
+    {
+        private final ASN1Primitive value = new DERUTF8String("content");
+        private final int budget;
+        private int count;
+
+        CountingContent(int budget)
+        {
+            this.budget = budget;
+        }
+
+        public ASN1Primitive toASN1Primitive()
+        {
+            if (++count > budget)
+            {
+                throw new IllegalStateException("content encoded more than " + budget + " times");
+            }
+            return value;
+        }
+    }
+
+    private static final int NESTING_DEPTH = 32;
+
+    /**
+     * Checks that encoding nested EXTERNALs does not encode the inner ones in full just to find
+     * their length, before encoding them again to write them out: that doubled the work at every
+     * level of nesting, so a few dozen nested EXTERNALs took billions of encodings.
+     *
+     * @throws Exception Will be thrown if there was an
+     *                   error while performing the test
+     */
+    public void testNestedEncoding()
+        throws Exception
+    {
+        CountingContent content = new CountingContent(4 * NESTING_DEPTH);
+
+        ASN1Primitive nested = new DLSequence(content);
+        for (int i = 0; i != NESTING_DEPTH; ++i)
+        {
+            nested = new DLExternal(null, new ASN1Integer(i), null, 0, nested);
+        }
+
+        byte[] dlEncoding = nested.getEncoded();
+        byte[] derEncoding = nested.getEncoded(ASN1Encoding.DER);
+
+        // the lengths written have to be right for the encodings to parse back to themselves
+        ASN1Primitive parsed = ASN1Primitive.fromByteArray(dlEncoding);
+        isEquals("check parsed type: " + parsed.getClass(), DLExternal.class.getName(), parsed.getClass().getName());
+        isTrue("check DL encoding", areEqual(dlEncoding, parsed.getEncoded()));
+        isTrue("check DER encoding", areEqual(derEncoding, parsed.getEncoded(ASN1Encoding.DER)));
+        isTrue("check DER encoding", areEqual(derEncoding,
+            ASN1Primitive.fromByteArray(derEncoding).getEncoded(ASN1Encoding.DER)));
+    }
+
+    /**
+     * Checks that encoding SETs nested in EXTERNALs nested in SETs, the elements of the SETs not in
+     * DER order (as read off the wire), stays polynomial: neither re-sorting the SETs nor sizing the
+     * EXTERNALs by encoding them in full may multiply the work at every level of nesting.
+     *
+     * @throws Exception Will be thrown if there was an
+     *                   error while performing the test
+     */
+    public void testNestedSetAndExternalEncoding()
+        throws Exception
+    {
+        int depth = NESTING_DEPTH / 2;
+        CountingContent content = new CountingContent(depth * depth * depth);
+
+        ASN1Primitive nested = new DLSet(content);
+        for (int i = 0; i != depth; ++i)
+        {
+            // the EXTERNAL first, out of DER order (EXTERNAL sorts after INTEGER)
+            ASN1Primitive ext = new DLExternal(null, new ASN1Integer(i), null, 0, nested);
+            nested = new DLSet(new ASN1Encodable[]{ ext, new ASN1Integer(i) });
+        }
+
+        byte[] derEncoding = nested.getEncoded(ASN1Encoding.DER);
+        byte[] dlEncoding = nested.getEncoded();
+
+        ASN1Primitive parsed = ASN1Primitive.fromByteArray(dlEncoding);
+        isTrue("check DL encoding", areEqual(dlEncoding, parsed.getEncoded()));
+        isTrue("check DER encoding", areEqual(derEncoding, parsed.getEncoded(ASN1Encoding.DER)));
+
+        // DER order: the INTEGER ahead of the EXTERNAL
+        ASN1Set derParsed = ASN1Set.getInstance(derEncoding);
+        isTrue("check DER order", derParsed.getObjectAt(0) instanceof ASN1Integer);
+        isTrue("check DER order", derParsed.getObjectAt(1) instanceof ASN1External);
     }
 
     private void checkRealDataExample(int encoding, DLExternal dle)
@@ -269,6 +366,8 @@ public class DLExternalTest
     {
         testInstantiationByVector();
         testReadEncoded();
+        testNestedEncoding();
+        testNestedSetAndExternalEncoding();
     }
 
     /**
