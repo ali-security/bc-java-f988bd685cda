@@ -123,6 +123,50 @@ public class RelativeOIDTest
         checkInvalid("1,2");
 
         branchCheck("1.1", "2.2");
+
+        contentsLengthLimitCheck();
+    }
+
+    private void contentsLengthLimitCheck()
+        throws IOException
+    {
+        // CVE-2025-8885: relative OID contents are limited to 4096 octets
+        byte[] enc = new byte[4 + 4097];
+        enc[0] = 0x0D;
+        enc[1] = (byte)0x82;
+        enc[2] = (byte)(4097 >> 8);
+        enc[3] = (byte)4097;
+        for (int i = 4; i < enc.length; i++)
+        {
+            enc[i] = 0x01;
+        }
+        try
+        {
+            new ASN1InputStream(enc).readObject();
+            fail("no exception on 4097 octet relative OID");
+        }
+        catch (IOException e)
+        {
+            isTrue("unexpected cause: " + e.getCause(), e.getCause() instanceof IllegalArgumentException
+                && "exceeded relative OID contents length limit".equals(e.getCause().getMessage()));
+        }
+
+        StringBuffer sb = new StringBuffer("1");
+        for (int i = 1; i < 4096; i++)
+        {
+            sb.append(".1");
+        }
+        ASN1RelativeOID max = new ASN1RelativeOID(sb.toString());
+        isTrue(max.getEncoded().length == 4 + 4096);
+        try
+        {
+            max.branch("1");
+            fail("no exception on 4097 octet relative OID branch");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
     }
 
     public static void main(String[] args)
